@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("publisher", Path(__file__).parents[1] / "tools/publish_base_bottles.py")
 publisher = importlib.util.module_from_spec(spec)
@@ -229,6 +230,49 @@ class PublicationTests(unittest.TestCase):
         bottle.unlink()
         with self.assertRaises(ValueError):
             publisher.inventory(self.root, "1.11.0", BUILD)
+
+    def set_verified_revisions(self):
+        for path in self.root.glob("*.bottle.json"):
+            doc = json.loads(path.read_text())
+            row = next(iter(doc.values()))
+            tag = next(iter(row["bottle"]["tags"]))
+            row["formula"]["tap_git_revision"] = publisher.VERIFIED_111_BUILDS[tag]
+            path.write_text(json.dumps(doc))
+
+    def test_recorded_platform_builds_keep_original_revisions(self):
+        self.set_verified_revisions()
+        actual = publisher.inventory(self.root, "1.11.0", BUILD, reuse_verified=True)
+        self.assertEqual(set(actual), set(self.expected))
+        with self.assertRaisesRegex(ValueError, "build revision"):
+            publisher.inventory(self.root, "1.11.0", BUILD)
+
+    def test_reuse_refuses_unrecorded_build_revision(self):
+        self.set_verified_revisions()
+        path = next(self.root.glob("*.bottle.json"))
+        doc = json.loads(path.read_text())
+        next(iter(doc.values()))["formula"]["tap_git_revision"] = "d" * 40
+        path.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "build revision"):
+            publisher.inventory(self.root, "1.11.0", BUILD, reuse_verified=True)
+
+    def test_reuse_checks_both_formula_sources_against_both_builds(self):
+        with patch.object(publisher.subprocess, "check_output", return_value="e" * 40 + "\n") as git:
+            blobs = publisher.verify_reused_formula_sources(BUILD)
+        self.assertEqual(set(blobs), {"Formula/base.rb", "Formula/base-bash-libs.rb"})
+        queried = {call.args[0][-1] for call in git.call_args_list}
+        for commit in [BUILD, *publisher.VERIFIED_111_BUILDS.values()]:
+            for name in publisher.FORMULAE:
+                self.assertIn(f"{commit}:Formula/{name}.rb", queried)
+
+    def test_reuse_refuses_any_changed_formula_source(self):
+        for name in publisher.FORMULAE:
+            with self.subTest(name=name):
+                altered = f"{publisher.VERIFIED_111_BUILDS['arm64_sequoia']}:Formula/{name}.rb"
+                def git(args, **_kwargs):
+                    return ("f" if args[-1] == altered else "e") * 40 + "\n"
+                with patch.object(publisher.subprocess, "check_output", side_effect=git):
+                    with self.assertRaisesRegex(ValueError, "formula differs"):
+                        publisher.verify_reused_formula_sources(BUILD)
 
     def test_wrong_build_revision_and_version_are_refused(self):
         with self.assertRaisesRegex(ValueError, "build revision"):

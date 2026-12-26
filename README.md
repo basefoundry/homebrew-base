@@ -86,6 +86,14 @@ python3 tools/publish_base_bottles.py --directory /path/to/download/bottles \
   --output /path/to/bottle-publication-readback.json
 ```
 
+For the explicitly authorized 1.11 closeout, `--reuse-verified-1-11-bottles`
+accepts only the recorded passing ARM build at `3511005961b6b80262d06374a1179364e85a3cd6`
+and Intel build at `c97644fa3190532d69af8fd033736164b4c98baa`. Both formula source
+blobs must exactly match the pre-metadata commit. Original JSON provenance and
+bottle bytes remain unchanged. This permits attended staging after the cancelled
+runner jobs are skipped; it does not claim those jobs passed or apply to later
+versions. Without the flag, the original same-build requirement remains.
+
 The attended credential needs Administration read for the immutability setting
 and Contents write for publication. CI retains its normal token and does not
 receive an administrator credential. Keep the PR draft until public-byte

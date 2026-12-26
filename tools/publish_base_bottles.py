@@ -14,6 +14,10 @@ from urllib.request import urlopen
 REPOSITORY = "basefoundry/homebrew-base"
 FORMULAE = {"base": "1.11.0", "base-bash-libs": "2.2.2"}
 TAGS = {"arm64_sequoia", "sequoia"}
+VERIFIED_111_BUILDS = {
+    "arm64_sequoia": "3511005961b6b80262d06374a1179364e85a3cd6",
+    "sequoia": "c97644fa3190532d69af8fd033736164b4c98baa",
+}
 
 
 def require(condition, message):
@@ -25,7 +29,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def inventory(directory, version, build_commit):
+def inventory(directory, version, build_commit, *, reuse_verified=False):
     require(version == FORMULAE["base"], "This release correction is bounded to Base 1.11.0")
     root_url = f"https://github.com/{REPOSITORY}/releases/download/base-v{version}"
     files = {path.name: path for path in directory.iterdir() if path.is_file()}
@@ -41,11 +45,12 @@ def inventory(directory, version, build_commit):
         name = formula["name"]
         require(name in FORMULAE and full_name == f"basefoundry/base/{name}", "Wrong formula identity")
         require(formula["pkg_version"] == FORMULAE[name], "Wrong formula version")
-        require(formula["tap_git_revision"] == build_commit, "Wrong bottle build revision")
         require(bottle["root_url"] == root_url, "Wrong bottle root URL")
         require(len(bottle["tags"]) == 1, "Each platform JSON must name one bottle tag")
         tag, row = next(iter(bottle["tags"].items()))
         require(tag in TAGS and (name, tag) not in covered, "Unexpected or duplicate architecture")
+        expected_build = VERIFIED_111_BUILDS[tag] if reuse_verified else build_commit
+        require(formula["tap_git_revision"] == expected_build, "Wrong bottle build revision")
         covered.add((name, tag))
         filename = row["filename"]
         require(Path(filename).name == filename and filename.endswith(".tar.gz"), "Unsafe bottle filename")
@@ -56,6 +61,20 @@ def inventory(directory, version, build_commit):
     require(set(files) == tarballs | {path.name for path in json_files}, "Extra bottle asset")
     return {name: {"path": path, "size": path.stat().st_size, "sha256": digest(path.read_bytes())}
             for name, path in sorted(files.items())}
+
+
+def verify_reused_formula_sources(commit):
+    """Allow only the recorded 1.11 builds with byte-identical source recipes."""
+    require(re.fullmatch(r"[0-9a-f]{40}", commit), "Require full source commit")
+    blobs = {}
+    for name in FORMULAE:
+        path = f"Formula/{name}.rb"
+        expected = subprocess.check_output(["git", "rev-parse", f"{commit}:{path}"], text=True).strip()
+        for build in set(VERIFIED_111_BUILDS.values()):
+            actual = subprocess.check_output(["git", "rev-parse", f"{build}:{path}"], text=True).strip()
+            require(actual == expected, f"Reused bottle formula differs: {build}:{path}")
+        blobs[path] = expected
+    return blobs
 
 
 class GitHub:
@@ -170,6 +189,8 @@ def main():
     parser.add_argument("--commit")
     parser.add_argument("--branch")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--reuse-verified-1-11-bottles", action="store_true",
+                        help="Reuse only the two recorded passing 1.11 platform builds with identical recipes")
     args = parser.parse_args()
     if args.check_target:
         check_target(GitHub(), args.version)
@@ -187,8 +208,13 @@ def main():
     changed = set(subprocess.check_output(["git", "diff", "--name-only", args.build_commit, args.commit], text=True).splitlines())
     require(changed and changed <= {"Formula/base.rb", "Formula/base-bash-libs.rb"}, "Unexpected metadata commit changes")
     subprocess.run(["git", "diff", "--exit-code", "HEAD"], check=True)
-    expected = inventory(args.directory, args.version, args.build_commit)
+    source_blobs = verify_reused_formula_sources(args.build_commit) if args.reuse_verified_1_11_bottles else None
+    expected = inventory(args.directory, args.version, args.build_commit,
+                         reuse_verified=args.reuse_verified_1_11_bottles)
     result = publish(GitHub(), args.version, args.commit, args.branch, expected)
+    if source_blobs is not None:
+        result["bottle_build_commits"] = VERIFIED_111_BUILDS
+        result["source_formula_blobs"] = source_blobs
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
 
