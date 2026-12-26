@@ -6,6 +6,12 @@ class Base < Formula
   license "Apache-2.0"
   head "https://github.com/basefoundry/base.git", branch: "main"
 
+  bottle do
+    root_url "https://github.com/basefoundry/homebrew-base/releases/download/base-v1.11.0"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "25e532cb0146102eb700062c33aea85b67f0dea19f1840d7d05590daa35fdbbd"
+    sha256 cellar: :any_skip_relocation, sequoia:       "bbffe9bad93052e3685c818469863b3b1b292b4e799471063481963e560e8e21"
+  end
+
   depends_on "base-bash-libs"
   depends_on "bash"
   depends_on "python@3.13"
