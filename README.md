@@ -56,10 +56,11 @@ Build Homebrew bottles from a tap release branch after `Formula/base.rb` points
 at a published Base tag. When a formula source version changes, remove its old
 `bottle do` block on the release branch before dispatching the workflow so the
 new bottle lineage and dependent bottle metadata cannot inherit stale rebuild
-information. The workflow builds bottle artifacts for Base and its tap-owned
-`base-bash-libs` dependency, publishes the tarballs to a tap GitHub Release
-named `base-vX.Y.Z`, merges the generated bottle stanzas into the formula files,
-and pushes that change back to the same branch.
+information. The workflow builds and verifies bottle artifacts for Base and its tap-owned
+`base-bash-libs` dependency, merges the generated bottle stanzas into the formula
+files, and pushes that change back to the same branch. It stages the complete
+bottles and publication manifest as `base-bottle-publication-inputs` for attended
+publication to the tap GitHub Release named `base-vX.Y.Z`.
 
 Use the GitHub Actions **Build Base Bottles** workflow on the tap release
 branch, then review the branch diff before merging the tap PR.
@@ -73,6 +74,22 @@ before publication. Repository immutability must be enabled, and an already
 public release is refused. Public downloads are checked again after publication.
 A failure leaves the last verified state for inspection; never overwrite assets
 or rerun publication blindly. Later versions require their own reviewed change.
+
+After the exact workflow succeeds, download `base-bottle-publication-inputs`,
+read its manifest, and synchronize the issue worktree to its generated metadata
+commit. Using the manifest's full commits and branch, run the guarded publisher:
+
+```bash
+python3 tools/publish_base_bottles.py --directory /path/to/download/bottles \
+  --version 1.11.0 --build-commit <workflow-full-sha> \
+  --commit <metadata-full-sha> --branch <owning-issue-branch> \
+  --output /path/to/bottle-publication-readback.json
+```
+
+The attended credential needs Administration read for the immutability setting
+and Contents write for publication. CI retains its normal token and does not
+receive an administrator credential. Keep the PR draft until public-byte
+readback succeeds, then merge and verify the actual consumer upgrade.
 
 After the tap PR is merged, verify the consumer bottle path:
 

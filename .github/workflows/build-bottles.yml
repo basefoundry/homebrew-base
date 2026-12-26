@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: 1
-        run: python3 tools/publish_base_bottles.py --preflight --version "${{ steps.formula.outputs.version }}"
+        run: python3 tools/publish_base_bottles.py --check-target --version "${{ steps.formula.outputs.version }}"
 
   build:
     name: Build bottle on ${{ matrix.runner }}
@@ -217,7 +217,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish bottle assets and update formula
+    name: Stage verified bottles and update formula
     needs:
       - metadata
       - build
@@ -254,7 +254,7 @@ jobs:
           brew trust basefoundry/base
 
       - name: Recheck publication target before metadata changes
-        run: python3 tools/publish_base_bottles.py --preflight --version "${{ needs.metadata.outputs.version }}"
+        run: python3 tools/publish_base_bottles.py --check-target --version "${{ needs.metadata.outputs.version }}"
 
       - name: Merge bottle JSON into formula
         shell: bash
@@ -289,20 +289,33 @@ jobs:
           git commit -m "Add Base ${{ needs.metadata.outputs.version }} Homebrew bottles"
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
-      - name: Publish verified draft and read back immutable assets
-        shell: bash
+      - name: Stage attended publication inputs
+        env:
+          BOTTLE_VERSION: ${{ needs.metadata.outputs.version }}
+          PYTHONDONTWRITEBYTECODE: 1
         run: |
-          python3 tools/publish_base_bottles.py \
-            --directory bottles \
-            --version "${{ needs.metadata.outputs.version }}" \
-            --build-commit "$GITHUB_SHA" \
-            --commit "$(git rev-parse HEAD)" \
-            --branch "$GITHUB_REF_NAME" \
-            --output "$RUNNER_TEMP/bottle-publication-readback.json"
+          python3 - <<'PYTHON'
+          import json, os, subprocess
+          from pathlib import Path
+          from tools.publish_base_bottles import inventory
+          staged = inventory(Path("bottles"), os.environ["BOTTLE_VERSION"], os.environ["GITHUB_SHA"])
+          manifest = {
+              "version": os.environ["BOTTLE_VERSION"],
+              "build_commit": os.environ["GITHUB_SHA"],
+              "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "branch": os.environ["GITHUB_REF_NAME"],
+              "workflow_run": os.environ["GITHUB_RUN_ID"],
+              "assets": {name: {key: row[key] for key in ("size", "sha256")} for name, row in staged.items()},
+          }
+          Path("bottle-publication-inputs.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          print(json.dumps(manifest, indent=2))
+          PYTHON
 
-      - name: Preserve public readback
+      - name: Preserve attended publication inputs
         uses: actions/upload-artifact@v4
         with:
-          name: base-bottle-publication-readback
-          path: ${{ runner.temp }}/bottle-publication-readback.json
+          name: base-bottle-publication-inputs
+          path: |
+            bottles/
+            bottle-publication-inputs.json
           if-no-files-found: error

@@ -96,10 +96,15 @@ def verify_assets(github, release, expected, *, public, complete):
         require(len(data) == staged["size"] and digest(data) == staged["sha256"], "Remote asset bytes differ")
 
 
-def preflight(github, version):
+def check_target(github, version):
     require(version == FORMULAE["base"], "Only the authorized 1.11.0 bottle release is permitted")
     release = github.api("GET", f"releases/tags/base-v{version}", missing=True)
     require(release is None or release["draft"], "Refusing an already-public bottle release")
+    return release
+
+
+def preflight(github, version):
+    release = check_target(github, version)
     require(github.api("GET", "immutable-releases")["enabled"], "Repository immutable releases must be enabled")
     return release
 
@@ -156,6 +161,7 @@ def publish(github, version, commit, branch, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--check-target", action="store_true")
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--build-commit")
@@ -163,6 +169,10 @@ def main():
     parser.add_argument("--branch")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.check_target:
+        check_target(GitHub(), args.version)
+        print("Publication target is unpublished/draft; no publication attempted")
+        return
     if args.preflight:
         preflight(GitHub(), args.version)
         print("Target is unpublished/draft and repository immutability is enabled")
