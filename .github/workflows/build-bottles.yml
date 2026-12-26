@@ -81,6 +81,12 @@ jobs:
             refs/remotes/origin/HEAD \
             "refs/remotes/origin/${default_branch}"
 
+      - name: Install declared runtime prerequisites
+        shell: bash
+        # Bottle mode requires dependencies to be installed first; ordinary
+        # installation may build them from source when upstream has no bottle.
+        run: brew install bash python@3.13
+
       - name: Build base-bash-libs bottle
         shell: bash
         run: brew install --build-bottle basefoundry/base/base-bash-libs
@@ -111,10 +117,6 @@ jobs:
         run: |
           basectl_path="$(brew --prefix basefoundry/base/base)/bin/basectl"
           "$basectl_path" --version
-
-      - name: Install declared Python runtime for formula tests
-        shell: bash
-        run: brew install python@3.13
 
       - name: Test installed source formulae
         shell: bash
