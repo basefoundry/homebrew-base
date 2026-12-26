@@ -57,6 +57,7 @@ jobs:
     env:
       HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
       HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
       - name: Check out tap
         uses: actions/checkout@v4
@@ -110,6 +111,10 @@ jobs:
         run: |
           basectl_path="$(brew --prefix basefoundry/base/base)/bin/basectl"
           "$basectl_path" --version
+
+      - name: Install declared Python runtime for formula tests
+        shell: bash
+        run: brew install python@3.13
 
       - name: Test installed source formulae
         shell: bash
