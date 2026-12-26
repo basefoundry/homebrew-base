@@ -119,6 +119,17 @@ def verify_assets(github, release, expected, *, public, complete):
 def check_target(github, version):
     require(version == FORMULAE["base"], "Only the authorized 1.11.0 bottle release is permitted")
     release = github.api("GET", f"releases/tags/base-v{version}", missing=True)
+    if release is None:
+        matches, page = [], 1
+        while True:
+            releases = github.api("GET", f"releases?per_page=100&page={page}")
+            matches.extend(item for item in releases if item["tag_name"] == f"base-v{version}")
+            if len(releases) < 100:
+                break
+            page += 1
+        require(len(matches) <= 1, "Ambiguous bottle release tag")
+        if matches:
+            release = github.api("GET", f"releases/{matches[0]['id']}")
     require(release is None or release["draft"], "Refusing an already-public bottle release")
     return release
 
@@ -134,7 +145,6 @@ def publish(github, version, commit, branch, expected):
     require(re.fullmatch(r"[0-9a-f]{40}", commit), "Require full commit")
     require(branch != "main" and branch.startswith("ci/100-"), "Require the owning #100 branch")
     tag = f"base-v{version}"
-    release_path = f"releases/tags/{tag}"
     release = preflight(github, version)
     require(github.api("GET", "git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"] == commit,
             "Remote branch changed before publication")
@@ -164,13 +174,13 @@ def publish(github, version, commit, branch, expected):
     for name, staged in expected.items():
         if name not in existing:
             github.upload(tag, staged["path"])
-    release = github.api("GET", release_path)
+    release = github.api("GET", f"releases/{release['id']}")
     require(release["draft"], "Draft was published by another actor")
     verify_assets(github, release, expected, public=False, complete=True)
     require(github.api("GET", "git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"] == commit,
             "Remote branch changed during staging")
     github.api("PATCH", f"releases/{release['id']}", {"draft": False})
-    release = github.api("GET", release_path)
+    release = github.api("GET", f"releases/{release['id']}")
     require(not release["draft"] and not release["prerelease"] and release.get("immutable") is True,
             "Public immutable release readback failed")
     verify_assets(github, release, expected, public=True, complete=True)
@@ -204,7 +214,7 @@ def main():
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == args.commit,
             "Local HEAD changed")
     require(subprocess.check_output(["git", "rev-parse", args.commit + "^"], text=True).strip() == args.build_commit,
-            "Bottle metadata commit must directly follow the tested workflow revision")
+            "Bottle metadata commit must directly follow the source revision")
     changed = set(subprocess.check_output(["git", "diff", "--name-only", args.build_commit, args.commit], text=True).splitlines())
     require(changed and changed <= {"Formula/base.rb", "Formula/base-bash-libs.rb"}, "Unexpected metadata commit changes")
     subprocess.run(["git", "diff", "--exit-code", "HEAD"], check=True)

@@ -72,8 +72,9 @@ is committed before creating its annotated artifact tag. A draft receives only
 missing assets; their complete names, sizes and downloaded SHA-256 must match
 before publication. Repository immutability must be enabled, and an already
 public release is refused. Public downloads are checked again after publication.
-A failure leaves the last verified state for inspection; never overwrite assets
-or rerun publication blindly. Later versions require their own reviewed change.
+Draft discovery uses the release list and refreshes by release ID because the
+by-tag endpoint may not expose drafts. A failure leaves the last verified state
+for inspection; never overwrite assets or rerun publication blindly. Later versions require their own reviewed change.
 
 After the exact workflow succeeds, download `base-bottle-publication-inputs`,
 read its manifest, and synchronize the issue worktree to its generated metadata

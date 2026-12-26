@@ -37,6 +37,10 @@ class FakeGitHub:
             return copy.deepcopy(self.annotation)
         if path.startswith("releases/tags/"):
             return copy.deepcopy(self.release)
+        if method == "GET" and path.startswith("releases?"):
+            return [] if self.release is None else [copy.deepcopy(self.release)]
+        if method == "GET" and path == "releases/1":
+            return copy.deepcopy(self.release)
         if method == "POST" and path == "git/tags":
             self.annotation = {"sha": "b" * 40, "tag": data["tag"], "object": {"type": "commit", "sha": data["object"]}}
             return copy.deepcopy(self.annotation)
@@ -113,6 +117,33 @@ class PublicationTests(unittest.TestCase):
         self.assertLess(max(uploaded), published)
         self.assertEqual(sum(c[0] == "DOWNLOAD" and c[2] is False for c in calls), 8)
         self.assertEqual(sum(c[0] == "DOWNLOAD" and c[2] is True for c in calls), 8)
+
+    def test_draft_hidden_from_tag_endpoint_resumes_by_id(self):
+        class HiddenDraft(FakeGitHub):
+            def api(self, method, path, data=None, missing=False):
+                if method == "GET" and path.startswith("releases/tags/"):
+                    return None
+                return super().api(method, path, data, missing)
+        self.github = HiddenDraft()
+        self.stage_draft(list(self.expected)[:2])
+        result = self.publish()
+        self.assertTrue(result["immutable"])
+        self.assertFalse(any(c[:2] == ("POST", "releases") for c in self.github.calls))
+        self.assertEqual(sum(c[0] == "UPLOAD" for c in self.github.calls), 6)
+        self.assertTrue(any(c[:2] == ("GET", "releases/1") for c in self.github.calls))
+
+    def test_public_release_hidden_from_tag_endpoint_is_still_refused(self):
+        self.stage_draft([])
+        self.github.release["draft"] = False
+        api = self.github.api
+        def hidden(method, path, data=None, missing=False):
+            if method == "GET" and path.startswith("releases/tags/"):
+                return None
+            return api(method, path, data, missing)
+        self.github.api = hidden
+        with self.assertRaisesRegex(ValueError, "already-public"):
+            self.publish()
+        self.assertEqual(self.mutations(), [])
 
     def test_public_release_is_refused_without_mutation(self):
         self.stage_draft([])
