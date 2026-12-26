@@ -100,7 +100,11 @@ jobs:
         shell: bash
         # Bottle mode requires dependencies to be installed first; ordinary
         # installation may build them from source when upstream has no bottle.
-        run: brew install bash python@3.13
+        run: |
+          brew install bash
+          # The disposable Intel image includes Python-framework symlinks that
+          # conflict with Homebrew's declared Python runtime; replace those links.
+          brew install --overwrite python@3.13
 
       - name: Build base-bash-libs bottle
         shell: bash
