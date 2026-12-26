@@ -34,7 +34,10 @@ class BottleWorkflowTests(unittest.TestCase):
         self.assertIn("remote_filename = tag.fetch(\"filename\")", content)
         self.assertIn("local_filename = tag.fetch(\"local_filename\")", content)
         self.assertIn("FileUtils.mv(local_filename, remote_filename)", content)
-        self.assertIn("gh release upload", content)
+        self.assertIn("python3 tools/publish_base_bottles.py", content)
+        self.assertIn("--build-commit", content)
+        self.assertIn("Verify local bottle installation", content)
+        self.assertNotIn("--clobber", content)
         self.assertIn("brew bottle --merge --write --no-commit", content)
         self.assertIn("brew --repo basefoundry/base", content)
         self.assertIn('"$tap_path/Formula/base.rb" Formula/base.rb', content)
@@ -110,11 +113,11 @@ class BottleWorkflowTests(unittest.TestCase):
         formula = (REPO_ROOT / "Formula" / "base.rb").read_text(encoding="utf-8")
 
         self.assertIn(
-            'url "https://github.com/basefoundry/base/archive/refs/tags/v1.9.0.tar.gz"',
+            'url "https://github.com/basefoundry/base/archive/refs/tags/v1.11.0.tar.gz"',
             formula,
         )
         self.assertIn(
-            'sha256 "75edf9cb017ab444c22de67872bacb5b9e1527a719750a7c08a5f168506d729f"',
+            'sha256 "ca08d0d3b951a4d31511a22f3783fd08b9cc828ce1606f40b215c82f58943fcc"',
             formula,
         )
         self.assertIn('license "Apache-2.0"', formula)

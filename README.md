@@ -64,6 +64,16 @@ and pushes that change back to the same branch.
 Use the GitHub Actions **Build Base Bottles** workflow on the tap release
 branch, then review the branch diff before merging the tap PR.
 
+For the Base 1.11.0 follow-through, the publisher is bounded to Base 1.11.0
+and base-bash-libs 2.2.2. It requires both declared architectures, source
+formula tests/audits and verified local bottle pours. Generated bottle metadata
+is committed before creating its annotated artifact tag. A draft receives only
+missing assets; their complete names, sizes and downloaded SHA-256 must match
+before publication. Repository immutability must be enabled, and an already
+public release is refused. Public downloads are checked again after publication.
+A failure leaves the last verified state for inspection; never overwrite assets
+or rerun publication blindly. Later versions require their own reviewed change.
+
 After the tap PR is merged, verify the consumer bottle path:
 
 ```bash
