@@ -128,7 +128,8 @@ def publish(github, version, commit, branch, expected):
     if ref is None:
         require(release is None, "Existing draft has no verifiable tag")
         annotation = github.api("POST", "git/tags", {"tag": tag,
-            "message": f"Verified Homebrew bottles for Base {version}", "object": commit, "type": "commit"})
+            "message": f"Verified Homebrew bottles for Base {version}", "object": commit, "type": "commit",
+            "tagger": {"name": "codeforester", "email": "22363102+codeforester@users.noreply.github.com"}})
         github.api("POST", "git/refs", {"ref": f"refs/tags/{tag}", "sha": annotation["sha"]})
         ref = github.api("GET", f"git/ref/tags/{tag}")
     require(ref["object"]["type"] == "tag", "Bottle tag must be annotated")

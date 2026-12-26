@@ -102,6 +102,8 @@ class PublicationTests(unittest.TestCase):
         result = self.publish()
         self.assertTrue(result["immutable"])
         self.assertEqual(len(result["assets"]), 8)
+        tag_data = next(c[2] for c in self.github.calls if c[:2] == ("POST", "git/tags"))
+        self.assertEqual(tag_data["tagger"]["email"], "22363102+codeforester@users.noreply.github.com")
         calls = self.github.calls
         draft = next(i for i, c in enumerate(calls) if c[:2] == ("POST", "releases"))
         uploaded = [i for i, c in enumerate(calls) if c[0] == "UPLOAD"]
