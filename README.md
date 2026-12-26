@@ -41,15 +41,14 @@ brew install --build-from-source Formula/base.rb
 brew install --build-from-source Formula/base-bash-libs.rb
 brew test basefoundry/base/base
 brew test basefoundry/base/base-bash-libs
-brew audit --new --formula Formula/base.rb
+brew audit --new --formula basefoundry/base/base
 ```
 
-The stable formula installs Base v1.9.0 from its versioned release archive and
+The stable formula installs Base v1.11.0 from its versioned release archive and
 uses Base's Apache-2.0 license boundary. The formula's `head` stanza remains
-available for local development against Base's `main` branch. This release
-update intentionally removes the v1.8.0 bottle stanza; run the bottle workflow
-from this release branch to publish v1.9.0 bottles before advertising the
-`--force-bottle` install path.
+available for local development against Base's `main` branch. Supported macOS
+bottles are published through the workflow below; verify the generated bottle
+metadata and install/upgrade results before declaring distribution complete.
 
 ## Build Bottles
 

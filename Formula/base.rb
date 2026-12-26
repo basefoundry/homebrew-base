@@ -1,8 +1,8 @@
 class Base < Formula
   desc "Workspace bootstrap and project environment orchestration tool"
   homepage "https://github.com/basefoundry/base"
-  url "https://github.com/basefoundry/base/archive/refs/tags/v1.10.5.tar.gz"
-  sha256 "14dc17e665988f9a72b7f9daa225f7df14d77b00650853a95675345e6c07cc5b"
+  url "https://github.com/basefoundry/base/archive/refs/tags/v1.11.0.tar.gz"
+  sha256 "ca08d0d3b951a4d31511a22f3783fd08b9cc828ce1606f40b215c82f58943fcc"
   license "Apache-2.0"
   head "https://github.com/basefoundry/base.git", branch: "main"
 

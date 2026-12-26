@@ -111,6 +111,18 @@ jobs:
           basectl_path="$(brew --prefix basefoundry/base/base)/bin/basectl"
           "$basectl_path" --version
 
+      - name: Test installed source formulae
+        shell: bash
+        run: |
+          brew test basefoundry/base/base-bash-libs
+          brew test basefoundry/base/base
+
+      - name: Audit release formulae
+        shell: bash
+        run: |
+          brew audit --new --formula basefoundry/base/base-bash-libs
+          brew audit --new --formula basefoundry/base/base
+
       - name: Generate bottle JSON
         shell: bash
         run: |
