@@ -102,6 +102,11 @@ jobs:
         # installation may build them from source when upstream has no bottle.
         run: |
           brew install bash
+          # The disposable Intel image links OpenSSL 1.1 into the same prefix
+          # needed by Python's OpenSSL 3 dependency. Keep the keg, unlink it.
+          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
+            brew unlink openssl@1.1
+          fi
           # The disposable Intel image includes Python-framework symlinks that
           # conflict with Homebrew's declared Python runtime; replace those links.
           brew install --overwrite python@3.13

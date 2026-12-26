@@ -57,7 +57,7 @@ class FakeGitHub:
         self.calls.append(("UPLOAD", path.name, None))
         asset_id = len(self.data) + 1
         self.data[asset_id] = path.read_bytes()
-        self.release["assets"].append({"id": asset_id, "name": path.name, "size": path.stat().st_size})
+        self.release["assets"].append({"id": asset_id, "name": path.name, "size": path.stat().st_size, "state": "uploaded"})
         if self.change_branch_after_upload:
             self.branch = "d" * 40
 
@@ -125,6 +125,37 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "immutable releases"):
             self.publish()
         self.assertEqual(self.mutations(), [])
+
+    def test_non_boolean_immutability_is_refused(self):
+        for value in (None, "true", 1, {}, []):
+            with self.subTest(value=value):
+                self.github.enabled = value
+                with self.assertRaisesRegex(ValueError, "immutable releases"):
+                    self.publish()
+                self.assertEqual(self.mutations(), [])
+
+    def test_non_uploaded_existing_asset_is_refused_without_mutation(self):
+        for state in ("starter", "uploading", None):
+            with self.subTest(state=state):
+                self.github = FakeGitHub()
+                self.stage_draft(list(self.expected)[:1])
+                self.github.release["assets"][0]["state"] = state
+                with self.assertRaisesRegex(ValueError, "fully uploaded"):
+                    self.publish()
+                self.assertEqual(self.mutations(), [])
+
+    def test_incomplete_new_upload_keeps_release_draft(self):
+        upload = self.github.upload
+
+        def incomplete_upload(tag, path):
+            upload(tag, path)
+            self.github.release["assets"][-1]["state"] = "starter"
+
+        self.github.upload = incomplete_upload
+        with self.assertRaisesRegex(ValueError, "fully uploaded"):
+            self.publish()
+        self.assertTrue(self.github.release["draft"])
+        self.assertFalse(any(call[0] == "PATCH" for call in self.github.calls))
 
     def test_wrong_remote_branch_is_refused(self):
         self.github.branch = "d" * 40

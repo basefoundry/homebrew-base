@@ -90,6 +90,7 @@ def verify_assets(github, release, expected, *, public, complete):
     if complete:
         require({asset["name"] for asset in actual} == set(expected), "Incomplete remote inventory")
     for asset in actual:
+        require(asset.get("state") == "uploaded", "Remote asset is not fully uploaded")
         staged = expected[asset["name"]]
         require(asset["size"] == staged["size"], "Remote asset size mismatch")
         data = github.download(asset, public)
@@ -105,7 +106,7 @@ def check_target(github, version):
 
 def preflight(github, version):
     release = check_target(github, version)
-    require(github.api("GET", "immutable-releases")["enabled"], "Repository immutable releases must be enabled")
+    require(github.api("GET", "immutable-releases")["enabled"] is True, "Repository immutable releases must be enabled")
     return release
 
 
