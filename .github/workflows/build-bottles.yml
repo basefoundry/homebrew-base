@@ -6,6 +6,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: base-bottles-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   metadata:
     name: Read formula metadata
@@ -17,6 +21,11 @@ jobs:
     steps:
       - name: Check out tap
         uses: actions/checkout@v4
+
+      - name: Verify guarded publisher tests
+        env:
+          PYTHONDONTWRITEBYTECODE: 1
+        run: python3 -m unittest discover -s tests -v
 
       - name: Read Base formula version
         id: formula
@@ -42,6 +51,12 @@ jobs:
             echo "root_url=${root_url}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Refuse an already-public bottle release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: 1
+        run: python3 tools/publish_base_bottles.py --check-target --version "${{ steps.formula.outputs.version }}"
+
   build:
     name: Build bottle on ${{ matrix.runner }}
     needs: metadata
@@ -57,6 +72,7 @@ jobs:
     env:
       HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
       HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
       - name: Check out tap
         uses: actions/checkout@v4
@@ -79,6 +95,22 @@ jobs:
           git -C "$tap_path" symbolic-ref \
             refs/remotes/origin/HEAD \
             "refs/remotes/origin/${default_branch}"
+
+      - name: Install declared runtime prerequisites
+        shell: bash
+        # Bottle mode requires dependencies to be installed first; ordinary
+        # installation may build them from source when upstream has no bottle.
+        run: |
+          brew install bash
+          # The image's indirect opt symlink survives `brew unlink` and blocks
+          # OpenSSL 3. Remove only that exact legacy link; retain its keg/files.
+          openssl_link="$(brew --prefix)/bin/openssl"
+          if [[ -L "$openssl_link" && "$(readlink "$openssl_link")" == "$(brew --prefix)/opt/openssl@1.1/bin/openssl" ]]; then
+            rm -- "$openssl_link"
+          fi
+          # The disposable Intel image includes Python-framework symlinks that
+          # conflict with Homebrew's declared Python runtime; replace those links.
+          brew install --overwrite python@3.13
 
       - name: Build base-bash-libs bottle
         shell: bash
@@ -110,6 +142,18 @@ jobs:
         run: |
           basectl_path="$(brew --prefix basefoundry/base/base)/bin/basectl"
           "$basectl_path" --version
+
+      - name: Test installed source formulae
+        shell: bash
+        run: |
+          brew test basefoundry/base/base-bash-libs
+          brew test basefoundry/base/base
+
+      - name: Audit release formulae
+        shell: bash
+        run: |
+          brew audit --new --formula basefoundry/base/base-bash-libs
+          brew audit --new --formula basefoundry/base/base
 
       - name: Generate bottle JSON
         shell: bash
@@ -150,6 +194,31 @@ jobs:
 
           mv "${generated[@]}" bottle-output/
 
+      - name: Verify local bottle installation
+        shell: bash
+        run: |
+          libs_bottles=(bottle-output/base-bash-libs-*2.2.2*.bottle*.tar.gz)
+          base_bottles=(bottle-output/base-*1.11.0*.bottle*.tar.gz)
+          [[ ${#libs_bottles[@]} -eq 1 && -f "${libs_bottles[0]}" ]]
+          [[ ${#base_bottles[@]} -eq 1 && -f "${base_bottles[0]}" ]]
+          # These kegs were built only in this disposable job.
+          brew uninstall --force basefoundry/base/base
+          brew uninstall --force basefoundry/base/base-bash-libs
+          brew install --force-bottle "${libs_bottles[0]}"
+          brew install --force-bottle "${base_bottles[0]}"
+          brew test basefoundry/base/base-bash-libs
+          brew test basefoundry/base/base
+          test "$("$(brew --prefix basefoundry/base/base)/bin/basectl" --version)" = "basectl 1.11.0"
+          brew info --json=v2 basefoundry/base/base basefoundry/base/base-bash-libs > bottle-install-receipts.json
+          python3 - <<'PYTHON'
+          import json
+          expected = {"base": "1.11.0", "base-bash-libs": "2.2.2"}
+          for formula in json.load(open("bottle-install-receipts.json"))["formulae"]:
+              selected = next(row for row in formula["installed"] if row["version"] == expected[formula["name"]])
+              assert selected["poured_from_bottle"], formula["name"]
+          print("Both exact-version bottle pours verified")
+          PYTHON
+
       - name: Upload bottle workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -158,7 +227,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish bottle assets and update formula
+    name: Stage verified bottles and update formula
     needs:
       - metadata
       - build
@@ -177,7 +246,8 @@ jobs:
       - name: Check out tap branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
       - name: Download bottle artifacts
         uses: actions/download-artifact@v4
@@ -193,35 +263,8 @@ jobs:
           brew tap basefoundry/base "$GITHUB_WORKSPACE"
           brew trust basefoundry/base
 
-      - name: Create tap bottle release
-        shell: bash
-        run: |
-          if gh release view "${{ needs.metadata.outputs.release_tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            exit 0
-          fi
-
-          gh release create "${{ needs.metadata.outputs.release_tag }}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Base Homebrew bottles ${{ needs.metadata.outputs.version }}" \
-            --notes "Homebrew bottle artifacts for Base ${{ needs.metadata.outputs.version }}."
-
-      - name: Upload bottle assets
-        shell: bash
-        run: |
-          bottle_files=()
-          while IFS= read -r path; do
-            bottle_files+=("$path")
-          done < <(find bottles -name '*.bottle.*' -type f | sort)
-
-          if [[ ${#bottle_files[@]} -eq 0 ]]; then
-            echo "::error::No bottle tarballs were downloaded"
-            exit 1
-          fi
-
-          gh release upload "${{ needs.metadata.outputs.release_tag }}" \
-            "${bottle_files[@]}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
+      - name: Recheck publication target before metadata changes
+        run: python3 tools/publish_base_bottles.py --check-target --version "${{ needs.metadata.outputs.version }}"
 
       - name: Merge bottle JSON into formula
         shell: bash
@@ -246,8 +289,8 @@ jobs:
         shell: bash
         run: |
           if git diff --quiet -- Formula/base.rb Formula/base-bash-libs.rb; then
-            echo "Formula/base.rb already contains the current bottle stanza."
-            exit 0
+            echo "::error::Expected a generated bottle metadata commit."
+            exit 1
           fi
 
           git config user.name "github-actions[bot]"
@@ -255,3 +298,34 @@ jobs:
           git add Formula/base.rb Formula/base-bash-libs.rb
           git commit -m "Add Base ${{ needs.metadata.outputs.version }} Homebrew bottles"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Stage attended publication inputs
+        env:
+          BOTTLE_VERSION: ${{ needs.metadata.outputs.version }}
+          PYTHONDONTWRITEBYTECODE: 1
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, subprocess
+          from pathlib import Path
+          from tools.publish_base_bottles import inventory
+          staged = inventory(Path("bottles"), os.environ["BOTTLE_VERSION"], os.environ["GITHUB_SHA"])
+          manifest = {
+              "version": os.environ["BOTTLE_VERSION"],
+              "build_commit": os.environ["GITHUB_SHA"],
+              "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "branch": os.environ["GITHUB_REF_NAME"],
+              "workflow_run": os.environ["GITHUB_RUN_ID"],
+              "assets": {name: {key: row[key] for key in ("size", "sha256")} for name, row in staged.items()},
+          }
+          Path("bottle-publication-inputs.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          print(json.dumps(manifest, indent=2))
+          PYTHON
+
+      - name: Preserve attended publication inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: base-bottle-publication-inputs
+          path: |
+            bottles/
+            bottle-publication-inputs.json
+          if-no-files-found: error

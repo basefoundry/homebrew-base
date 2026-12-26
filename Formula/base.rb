@@ -1,10 +1,16 @@
 class Base < Formula
   desc "Workspace bootstrap and project environment orchestration tool"
   homepage "https://github.com/basefoundry/base"
-  url "https://github.com/basefoundry/base/archive/refs/tags/v1.10.5.tar.gz"
-  sha256 "14dc17e665988f9a72b7f9daa225f7df14d77b00650853a95675345e6c07cc5b"
+  url "https://github.com/basefoundry/base/archive/refs/tags/v1.11.0.tar.gz"
+  sha256 "ca08d0d3b951a4d31511a22f3783fd08b9cc828ce1606f40b215c82f58943fcc"
   license "Apache-2.0"
   head "https://github.com/basefoundry/base.git", branch: "main"
+
+  bottle do
+    root_url "https://github.com/basefoundry/homebrew-base/releases/download/base-v1.11.0"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "25e532cb0146102eb700062c33aea85b67f0dea19f1840d7d05590daa35fdbbd"
+    sha256 cellar: :any_skip_relocation, sequoia:       "bbffe9bad93052e3685c818469863b3b1b292b4e799471063481963e560e8e21"
+  end
 
   depends_on "base-bash-libs"
   depends_on "bash"
