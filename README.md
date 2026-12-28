@@ -52,53 +52,43 @@ metadata and install/upgrade results before declaring distribution complete.
 
 ## Build Bottles
 
-Build Homebrew bottles from a tap release branch after `Formula/base.rb` points
-at a published Base tag. When a formula source version changes, remove its old
-`bottle do` block on the release branch before dispatching the workflow so the
-new bottle lineage and dependent bottle metadata cannot inherit stale rebuild
-information. The workflow builds and verifies bottle artifacts for Base and its tap-owned
-`base-bash-libs` dependency, merges the generated bottle stanzas into the formula
-files, and pushes that change back to the same branch. It stages the complete
-bottles and publication manifest as `base-bottle-publication-inputs` for attended
-publication to the tap GitHub Release named `base-vX.Y.Z`.
+Publish one stable formula per issue branch. Select `base-bash-libs` for
+`base-bash-libs-vX.Y.Z` or `base` for `base-vX.Y.Z`. For coordinated
+releases, complete the library first. Then branch from the updated tap
+and build Base against the published dependency. Existing tags, including
+the combined `base-v1.11.0` release, stay untouched.
 
-Use the GitHub Actions **Build Base Bottles** workflow on the tap release
-branch, then review the branch diff before merging the tap PR.
-
-For the Base 1.11.0 follow-through, the publisher is bounded to Base 1.11.0
-and base-bash-libs 2.2.2. It requires both declared architectures, source
-formula tests/audits and verified local bottle pours. Generated bottle metadata
-is committed before creating its annotated artifact tag. A draft receives only
-missing assets; their complete names, sizes and downloaded SHA-256 must match
-before publication. Repository immutability must be enabled, and an already
-public release is refused. Public downloads are checked again after publication.
-Draft discovery uses the release list and refreshes by release ID because the
-by-tag endpoint may not expose drafts. A failure leaves the last verified state
-for inspection; never overwrite assets or rerun publication blindly. Later versions require their own reviewed change.
-
-After the exact workflow succeeds, download `base-bottle-publication-inputs`,
-read its manifest, and synchronize the issue worktree to its generated metadata
-commit. Using the manifest's full commits and branch, run the guarded publisher:
+1. Set the selected recipe to the verified immutable upstream release and
+   remove its old `bottle do` block. Use the uploaded canonical library
+   archive for base-bash-libs and the versioned GitHub source archive for
+   Base. Update version assertions. Commit and push the issue branch.
+2. Dispatch **Build Base Bottles** on that branch with the chosen formula.
+   Both Sequoia architectures must pass source tests, audits and local
+   bottle pours. The workflow pushes only the selected stanza and stages
+   two JSON files, two tarballs and a separate publication manifest.
+3. Verify the exact run, fast-forward the branch and inspect the one-file
+   metadata diff. Download the run artifact outside the checkout. From
+   the manifest, set FORMULA, BUILD, COMMIT and BRANCH to the matching
+   formula, full build and metadata commits and issue branch. Use a clean
+   checkout with Administration read, Actions read and Contents write.
 
 ```bash
-python3 tools/publish_base_bottles.py --directory /path/to/download/bottles \
-  --version 1.11.0 --build-commit <workflow-full-sha> \
-  --commit <metadata-full-sha> --branch <owning-issue-branch> \
-  --output /path/to/bottle-publication-readback.json
+gh run download "$RUN" -n base-bottle-publication-inputs -D "$STAGE"
+args=(--formula "$FORMULA" --directory "$STAGE/bottles"
+      --build-commit "$BUILD" --commit "$COMMIT" --branch "$BRANCH")
+python3 tools/publish_base_bottles.py --preflight "${args[@]}"
+# Only after explicit publication authorization
+python3 tools/publish_base_bottles.py --publish "${args[@]}" --output "$STAGE/result.json"
 ```
 
-For the explicitly authorized 1.11 closeout, `--reuse-verified-1-11-bottles`
-accepts only the recorded passing ARM build at `3511005961b6b80262d06374a1179364e85a3cd6`
-and Intel build at `c97644fa3190532d69af8fd033736164b4c98baa`. Both formula source
-blobs must exactly match the pre-metadata commit. Original JSON provenance and
-bottle bytes remain unchanged. This permits attended staging after the cancelled
-runner jobs are skipped; it does not claim those jobs passed or apply to later
-versions. Without the flag, the original same-build requirement remains.
+Review the public byte checks before merging. On failure, keep the
+manifest and exact inputs. Inspect any annotated tag and draft by ID.
+Resume only with authorization and identical verified inputs. Never
+replace a file or reuse a public tag. If the recipe needs rollback,
+revert the full formula change and use a new release identity for a fix.
 
-The attended credential needs Administration read for the immutability setting
-and Contents write for publication. CI retains its normal token and does not
-receive an administrator credential. Keep the PR draft until public-byte
-readback succeeds, then merge and verify the actual consumer upgrade.
+For library-only releases, test the installed library and its launcher
+after upgrading with `brew upgrade --no-ask basefoundry/base/base-bash-libs`.
 
 After the tap PR is merged, verify the consumer bottle path:
 

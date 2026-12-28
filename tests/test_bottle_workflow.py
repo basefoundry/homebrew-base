@@ -24,7 +24,7 @@ class BottleWorkflowTests(unittest.TestCase):
         self.assertIn('bash_path="$(brew --prefix bash)/bin/bash"', content)
         self.assertIn('libs_prefix="$(brew --prefix basefoundry/base/base-bash-libs)"', content)
         self.assertIn('source "$1/libexec/lib/bash/std/lib_std.sh"', content)
-        self.assertIn("brew install --build-bottle basefoundry/base/base", content)
+        self.assertIn("brew install --build-bottle --ignore-dependencies basefoundry/base/base", content)
         self.assertIn("brew --prefix basefoundry/base/base", content)
         self.assertIn('"$basectl_path" --version', content)
         self.assertIn("brew bottle --json --root-url", content)
@@ -43,12 +43,12 @@ class BottleWorkflowTests(unittest.TestCase):
         self.assertNotIn("--clobber", content)
         self.assertIn("brew bottle --merge --write --no-commit", content)
         self.assertIn("brew --repo basefoundry/base", content)
-        self.assertIn('"$tap_path/Formula/base.rb" Formula/base.rb', content)
-        self.assertIn('"$tap_path/Formula/base-bash-libs.rb" Formula/base-bash-libs.rb', content)
-        self.assertIn("git add Formula/base.rb Formula/base-bash-libs.rb", content)
+        self.assertIn('"$tap_path/Formula/$FORMULA.rb" "Formula/$FORMULA.rb"', content)
+        self.assertIn('git add "Formula/$FORMULA.rb"', content)
         self.assertIn("github.ref_name == 'main'", content)
-        self.assertIn("url_version=", content)
-        self.assertIn("Unable to read Formula/base.rb version from version line or URL", content)
+        self.assertIn('--prepare --formula "$FORMULA"', content)
+        self.assertIn('selected["poured_from_bottle"] is True', content)
+        self.assertNotRegex(content, r"\d+\.\d+\.\d+")
 
     def test_readme_documents_bottle_release_flow(self) -> None:
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
@@ -115,16 +115,11 @@ class BottleWorkflowTests(unittest.TestCase):
     def test_base_formula_tracks_current_release_and_license_boundary(self) -> None:
         formula = (REPO_ROOT / "Formula" / "base.rb").read_text(encoding="utf-8")
 
-        self.assertIn(
-            'url "https://github.com/basefoundry/base/archive/refs/tags/v1.11.0.tar.gz"',
-            formula,
-        )
-        self.assertIn(
-            'sha256 "ca08d0d3b951a4d31511a22f3783fd08b9cc828ce1606f40b215c82f58943fcc"',
-            formula,
-        )
+        version = re.search(r'/archive/refs/tags/v(\d+\.\d+\.\d+)\.tar\.gz"', formula)[1]
+        self.assertRegex(formula, r'(?m)^  sha256 "[0-9a-f]{64}"$')
+        if "  bottle do" in formula:
+            self.assertIn(f'/releases/download/base-v{version}"', formula)
         self.assertIn('license "Apache-2.0"', formula)
-        self.assertNotIn('base-v1.8.0', formula)
 
     def test_base_formula_depends_on_base_bash_libs(self) -> None:
         formula = (REPO_ROOT / "Formula" / "base.rb").read_text(encoding="utf-8")
