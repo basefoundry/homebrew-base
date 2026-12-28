@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("publisher", Path(__file__).parents[1] / "tools/publish_base_bottles.py")
 publisher = importlib.util.module_from_spec(spec)
@@ -72,41 +71,44 @@ class FakeGitHub:
 
 
 class PublicationTests(unittest.TestCase):
+    name = "base"
+    version = "1.11.0"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for name, version in publisher.FORMULAE.items():
-            for tag in publisher.TAGS:
-                filename = f"{name}-{version}.{tag}.bottle.tar.gz"
-                blob = (name + tag).encode()
-                (self.root / filename).write_bytes(blob)
-                record = {f"basefoundry/base/{name}": {
-                    "formula": {"name": name, "pkg_version": version, "tap_git_revision": BUILD},
-                    "bottle": {"root_url": "https://github.com/basefoundry/homebrew-base/releases/download/base-v1.11.0",
-                        "tags": {tag: {"filename": filename, "sha256": publisher.digest(blob)}}}}}
-                (self.root / f"{name}.{tag}.bottle.json").write_text(json.dumps(record))
-        self.expected = publisher.inventory(self.root, "1.11.0", BUILD)
+        name, version = self.name, self.version
+        for tag in publisher.TAGS:
+            filename = f"{name}-{version}.{tag}.bottle.tar.gz"
+            blob = (name + tag).encode()
+            (self.root / filename).write_bytes(blob)
+            record = {f"basefoundry/base/{name}": {
+                "formula": {"name": name, "pkg_version": version, "tap_git_revision": BUILD},
+                "bottle": {"root_url": f"https://github.com/basefoundry/homebrew-base/releases/download/{name}-v{version}",
+                    "tags": {tag: {"filename": filename, "sha256": publisher.digest(blob)}}}}}
+            (self.root / f"{name}--{version}.{tag}.bottle.json").write_text(json.dumps(record))
+        self.expected = publisher.inventory(self.root, self.version, BUILD, formula_name=self.name)
         self.github = FakeGitHub()
 
     def publish(self):
-        return publisher.publish(self.github, "1.11.0", COMMIT, BRANCH, self.expected)
+        return publisher.publish(self.github, self.version, COMMIT, BRANCH, self.expected, formula_name=self.name)
 
     def mutations(self):
         return [call for call in self.github.calls if call[0] in {"POST", "PATCH", "UPLOAD"}]
 
     def stage_draft(self, names):
-        self.github.api("POST", "git/tags", {"tag": "base-v1.11.0", "object": COMMIT})
+        self.github.api("POST", "git/tags", {"tag": f"{self.name}-v{self.version}", "object": COMMIT})
         self.github.api("POST", "git/refs", {"sha": "b" * 40})
-        self.github.api("POST", "releases", {"tag_name": "base-v1.11.0", "draft": True})
+        self.github.api("POST", "releases", {"tag_name": f"{self.name}-v{self.version}", "draft": True})
         for name in names:
-            self.github.upload("base-v1.11.0", self.expected[name]["path"])
+            self.github.upload(f"{self.name}-v{self.version}", self.expected[name]["path"])
         self.github.calls.clear()
 
     def test_draft_upload_readback_then_immutable_publication(self):
         result = self.publish()
         self.assertTrue(result["immutable"])
-        self.assertEqual(len(result["assets"]), 8)
+        self.assertEqual(len(result["assets"]), 4)
         tag_data = next(c[2] for c in self.github.calls if c[:2] == ("POST", "git/tags"))
         self.assertEqual(tag_data["tagger"]["email"], "22363102+codeforester@users.noreply.github.com")
         calls = self.github.calls
@@ -115,8 +117,8 @@ class PublicationTests(unittest.TestCase):
         published = next(i for i, c in enumerate(calls) if c[0] == "PATCH")
         self.assertLess(draft, min(uploaded))
         self.assertLess(max(uploaded), published)
-        self.assertEqual(sum(c[0] == "DOWNLOAD" and c[2] is False for c in calls), 8)
-        self.assertEqual(sum(c[0] == "DOWNLOAD" and c[2] is True for c in calls), 8)
+        self.assertEqual(sum(c[0] == "DOWNLOAD" and c[2] is False for c in calls), 4)
+        self.assertEqual(sum(c[0] == "DOWNLOAD" and c[2] is True for c in calls), 4)
 
     def test_draft_hidden_from_tag_endpoint_resumes_by_id(self):
         class HiddenDraft(FakeGitHub):
@@ -129,7 +131,7 @@ class PublicationTests(unittest.TestCase):
         result = self.publish()
         self.assertTrue(result["immutable"])
         self.assertFalse(any(c[:2] == ("POST", "releases") for c in self.github.calls))
-        self.assertEqual(sum(c[0] == "UPLOAD" for c in self.github.calls), 6)
+        self.assertEqual(sum(c[0] == "UPLOAD" for c in self.github.calls), 2)
         self.assertTrue(any(c[:2] == ("GET", "releases/1") for c in self.github.calls))
 
     def test_public_release_hidden_from_tag_endpoint_is_still_refused(self):
@@ -198,7 +200,7 @@ class PublicationTests(unittest.TestCase):
     def test_wrong_scope_and_short_commit_are_refused(self):
         for version, commit, branch in [("1.12.0", COMMIT, BRANCH), ("1.11.0", "abc", BRANCH), ("1.11.0", COMMIT, "main")]:
             with self.assertRaises(ValueError):
-                publisher.publish(self.github, version, commit, branch, self.expected)
+                publisher.publish(self.github, version, commit, branch, self.expected, formula_name=self.name)
         self.assertEqual(self.mutations(), [])
 
     def test_changed_staged_bytes_are_refused(self):
@@ -252,64 +254,63 @@ class PublicationTests(unittest.TestCase):
         extra = self.root / "unexpected.bottle.json"
         extra.write_text("{}")
         with self.assertRaises(ValueError):
-            publisher.inventory(self.root, "1.11.0", BUILD)
+            publisher.inventory(self.root, self.version, BUILD, formula_name=self.name)
         extra.unlink()
         bottle = next(self.root.glob("*.tar.gz"))
         bottle.write_bytes(b"wrong")
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
-            publisher.inventory(self.root, "1.11.0", BUILD)
+            publisher.inventory(self.root, self.version, BUILD, formula_name=self.name)
         bottle.unlink()
         with self.assertRaises(ValueError):
-            publisher.inventory(self.root, "1.11.0", BUILD)
+            publisher.inventory(self.root, self.version, BUILD, formula_name=self.name)
 
-    def set_verified_revisions(self):
-        for path in self.root.glob("*.bottle.json"):
-            doc = json.loads(path.read_text())
-            row = next(iter(doc.values()))
-            tag = next(iter(row["bottle"]["tags"]))
-            row["formula"]["tap_git_revision"] = publisher.VERIFIED_111_BUILDS[tag]
-            path.write_text(json.dumps(doc))
+    def test_wrong_formula_cannot_share_a_release(self):
+        other = "base" if self.name == "base-bash-libs" else "base-bash-libs"
+        with self.assertRaisesRegex(ValueError, "formula identity"):
+            publisher.inventory(self.root, self.version, BUILD, formula_name=other)
 
-    def test_recorded_platform_builds_keep_original_revisions(self):
-        self.set_verified_revisions()
-        actual = publisher.inventory(self.root, "1.11.0", BUILD, reuse_verified=True)
-        self.assertEqual(set(actual), set(self.expected))
-        with self.assertRaisesRegex(ValueError, "build revision"):
-            publisher.inventory(self.root, "1.11.0", BUILD)
-
-    def test_reuse_refuses_unrecorded_build_revision(self):
-        self.set_verified_revisions()
+    def test_rebuild_must_match_filename(self):
         path = next(self.root.glob("*.bottle.json"))
-        doc = json.loads(path.read_text())
-        next(iter(doc.values()))["formula"]["tap_git_revision"] = "d" * 40
-        path.write_text(json.dumps(doc))
-        with self.assertRaisesRegex(ValueError, "build revision"):
-            publisher.inventory(self.root, "1.11.0", BUILD, reuse_verified=True)
-
-    def test_reuse_checks_both_formula_sources_against_both_builds(self):
-        with patch.object(publisher.subprocess, "check_output", return_value="e" * 40 + "\n") as git:
-            blobs = publisher.verify_reused_formula_sources(BUILD)
-        self.assertEqual(set(blobs), {"Formula/base.rb", "Formula/base-bash-libs.rb"})
-        queried = {call.args[0][-1] for call in git.call_args_list}
-        for commit in [BUILD, *publisher.VERIFIED_111_BUILDS.values()]:
-            for name in publisher.FORMULAE:
-                self.assertIn(f"{commit}:Formula/{name}.rb", queried)
-
-    def test_reuse_refuses_any_changed_formula_source(self):
-        for name in publisher.FORMULAE:
-            with self.subTest(name=name):
-                altered = f"{publisher.VERIFIED_111_BUILDS['arm64_sequoia']}:Formula/{name}.rb"
-                def git(args, **_kwargs):
-                    return ("f" if args[-1] == altered else "e") * 40 + "\n"
-                with patch.object(publisher.subprocess, "check_output", side_effect=git):
-                    with self.assertRaisesRegex(ValueError, "formula differs"):
-                        publisher.verify_reused_formula_sources(BUILD)
+        record = json.loads(path.read_text())
+        next(iter(record.values()))["bottle"]["rebuild"] = 1
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "filename"):
+            publisher.inventory(self.root, self.version, BUILD, formula_name=self.name)
 
     def test_wrong_build_revision_and_version_are_refused(self):
         with self.assertRaisesRegex(ValueError, "build revision"):
-            publisher.inventory(self.root, "1.11.0", "d" * 40)
-        with self.assertRaisesRegex(ValueError, "bounded"):
-            publisher.inventory(self.root, "1.12.0", BUILD)
+            publisher.inventory(self.root, self.version, "d" * 40, formula_name=self.name)
+        with self.assertRaisesRegex(ValueError, "formula version"):
+            publisher.inventory(self.root, "1.12.0", BUILD, formula_name=self.name)
+
+
+    def test_independent_release_tags_and_sources(self):
+        for name, url in [
+            ("base", "archive/refs/tags/v1.12.3.tar.gz"),
+            ("base-bash-libs", "releases/download/v1.12.3/base-bash-libs-v1.12.3.tar.gz"),
+        ]:
+            text = f'  url "https://github.com/basefoundry/{name}/{url}"\n  sha256 "{BUILD + "a"*24}"\n'
+            self.assertEqual(publisher.source_identity(name, text)[0], "1.12.3")
+            self.assertEqual(publisher.release_tag(name, "1.12.3"), f"{name}-v1.12.3")
+            for bad in [text + "  bottle do", text.replace("basefoundry/", "other/"), text + text]:
+                with self.assertRaises(ValueError):
+                    publisher.source_identity(name, bad)
+
+    def test_metadata_matches_only_selected_formula(self):
+        tag = publisher.release_tag(self.name, self.version)
+        source = "class Recipe\n  def install\n"
+        rows = "".join(f'    sha256 cellar: :any_skip_relocation, {arch}: "{publisher.digest((self.name+arch).encode())}"\n'
+                       for arch in publisher.TAGS)
+        updated = f'class Recipe\n  bottle do\n    root_url "https://github.com/basefoundry/homebrew-base/releases/download/{tag}"\n{rows}  end\n\n  def install\n'
+        publisher.validate_stanza(source, updated, self.name, self.version, self.expected)
+        for bad in [updated + "extra", updated.replace("sequoia", "other"), updated.replace(tag, "wrong")]:
+            with self.assertRaises(ValueError):
+                publisher.validate_stanza(source, bad, self.name, self.version, self.expected)
+
+
+class LibraryRelease(PublicationTests):
+    name = "base-bash-libs"
+    version = "2.3.0"
 
 
 if __name__ == "__main__":

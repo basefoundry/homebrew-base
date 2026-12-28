@@ -2,9 +2,22 @@ name: Build Base Bottles
 
 on:
   workflow_dispatch:
+    inputs:
+      formula:
+        description: Formula to bottle from this release branch
+        type: choice
+        required: true
+        options:
+          - base-bash-libs
+          - base
+
+env:
+  FORMULA: ${{ inputs.formula }}
+  PYTHONDONTWRITEBYTECODE: 1
+  HOMEBREW_NO_AUTO_UPDATE: 1
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: base-bottles-${{ github.ref }}
@@ -27,35 +40,13 @@ jobs:
           PYTHONDONTWRITEBYTECODE: 1
         run: python3 -m unittest discover -s tests -v
 
-      - name: Read Base formula version
+      - name: Validate source and read formula metadata
         id: formula
-        shell: bash
-        run: |
-          version="$(awk -F'"' '/^[[:space:]]*version "/ { print $2; exit }' Formula/base.rb)"
-          if [[ -z "$version" ]]; then
-            url_version="$(sed -nE 's|^[[:space:]]*url ".*refs/tags/v([^"/]+)\.tar\.gz".*$|\1|p' Formula/base.rb | head -n 1)"
-            version="$url_version"
-          fi
-
-          if [[ -z "$version" ]]; then
-            echo "::error::Unable to read Formula/base.rb version from version line or URL"
-            exit 1
-          fi
-
-          release_tag="base-v${version}"
-          root_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}"
-
-          {
-            echo "version=${version}"
-            echo "release_tag=${release_tag}"
-            echo "root_url=${root_url}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Refuse an already-public bottle release
         env:
           GH_TOKEN: ${{ github.token }}
-          PYTHONDONTWRITEBYTECODE: 1
-        run: python3 tools/publish_base_bottles.py --check-target --version "${{ steps.formula.outputs.version }}"
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/heads/ci/[1-9][0-9]*-[0-9]{8}-[a-z0-9-]+$ ]] || exit 1
+          python3 tools/publish_base_bottles.py --prepare --formula "$FORMULA" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build bottle on ${{ matrix.runner }}
@@ -102,6 +93,10 @@ jobs:
         # installation may build them from source when upstream has no bottle.
         run: |
           brew install bash
+          if [[ "$FORMULA" == base-bash-libs ]]; then
+            exit 0
+          fi
+          brew install basefoundry/base/base-bash-libs
           # The image's indirect opt symlink survives `brew unlink` and blocks
           # OpenSSL 3. Remove only that exact legacy link; retain its keg/files.
           openssl_link="$(brew --prefix)/bin/openssl"
@@ -113,6 +108,7 @@ jobs:
           brew install --overwrite python@3.13
 
       - name: Build base-bash-libs bottle
+        if: inputs.formula == 'base-bash-libs'
         shell: bash
         run: brew install --build-bottle basefoundry/base/base-bash-libs
 
@@ -131,6 +127,7 @@ jobs:
           [[ "$output" == $'function\nfunction\nfunction' ]]
 
       - name: Build Base bottle
+        if: inputs.formula == 'base'
         shell: bash
         run: |
           # Base is a shell application; avoid linking hosted-runner Python files
@@ -138,6 +135,7 @@ jobs:
           brew install --build-bottle --ignore-dependencies basefoundry/base/base
 
       - name: Smoke-test Base bottle build
+        if: inputs.formula == 'base'
         shell: bash
         run: |
           basectl_path="$(brew --prefix basefoundry/base/base)/bin/basectl"
@@ -146,20 +144,13 @@ jobs:
       - name: Test installed source formulae
         shell: bash
         run: |
-          brew test basefoundry/base/base-bash-libs
-          brew test basefoundry/base/base
-
-      - name: Audit release formulae
-        shell: bash
-        run: |
-          brew audit --new --formula basefoundry/base/base-bash-libs
-          brew audit --new --formula basefoundry/base/base
+          brew test "basefoundry/base/$FORMULA"
+          brew audit --new --formula "basefoundry/base/$FORMULA"
 
       - name: Generate bottle JSON
         shell: bash
         run: |
-          brew bottle --json --root-url "${{ needs.metadata.outputs.root_url }}" basefoundry/base/base-bash-libs
-          brew bottle --json --root-url "${{ needs.metadata.outputs.root_url }}" basefoundry/base/base
+          brew bottle --json --root-url "${{ needs.metadata.outputs.root_url }}" "basefoundry/base/$FORMULA"
 
           ruby <<'RUBY'
           require "fileutils"
@@ -195,28 +186,26 @@ jobs:
           mv "${generated[@]}" bottle-output/
 
       - name: Verify local bottle installation
-        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
-          libs_bottles=(bottle-output/base-bash-libs-*2.2.2*.bottle*.tar.gz)
-          base_bottles=(bottle-output/base-*1.11.0*.bottle*.tar.gz)
-          [[ ${#libs_bottles[@]} -eq 1 && -f "${libs_bottles[0]}" ]]
-          [[ ${#base_bottles[@]} -eq 1 && -f "${base_bottles[0]}" ]]
-          # These kegs were built only in this disposable job.
-          brew uninstall --force basefoundry/base/base
-          brew uninstall --force basefoundry/base/base-bash-libs
-          brew install --force-bottle "${libs_bottles[0]}"
-          brew install --force-bottle "${base_bottles[0]}"
-          brew test basefoundry/base/base-bash-libs
-          brew test basefoundry/base/base
-          test "$("$(brew --prefix basefoundry/base/base)/bin/basectl" --version)" = "basectl 1.11.0"
-          brew info --json=v2 basefoundry/base/base basefoundry/base/base-bash-libs > bottle-install-receipts.json
+          bottles=(bottle-output/"$FORMULA-$VERSION".*.bottle*.tar.gz)
+          [[ ${#bottles[@]} -eq 1 && -f "${bottles[0]}" ]] || exit 1
+          brew uninstall --force "basefoundry/base/$FORMULA"
+          brew install --force-bottle "${bottles[0]}"
+          brew test "basefoundry/base/$FORMULA"
+          if [[ "$FORMULA" == base ]]; then
+            test "$("$(brew --prefix basefoundry/base/base)/bin/basectl" --version)" = "basectl $VERSION"
+          else
+            test "$(cat "$(brew --prefix basefoundry/base/base-bash-libs)/libexec/VERSION")" = "$VERSION"
+          fi
+          brew info --json=v2 "basefoundry/base/$FORMULA" > bottle-install-receipts.json
           python3 - <<'PYTHON'
-          import json
-          expected = {"base": "1.11.0", "base-bash-libs": "2.2.2"}
-          for formula in json.load(open("bottle-install-receipts.json"))["formulae"]:
-              selected = next(row for row in formula["installed"] if row["version"] == expected[formula["name"]])
-              assert selected["poured_from_bottle"], formula["name"]
-          print("Both exact-version bottle pours verified")
+          import json, os
+          formula, = json.load(open("bottle-install-receipts.json"))["formulae"]
+          assert formula["name"] == os.environ["FORMULA"]
+          selected, = [row for row in formula["installed"] if row["version"] == os.environ["VERSION"]]
+          assert selected["poured_from_bottle"] is True
           PYTHON
 
       - name: Upload bottle workflow artifact
@@ -227,6 +216,9 @@ jobs:
           if-no-files-found: error
 
   publish:
+    permissions:
+      contents: write
+      actions: read
     name: Stage verified bottles and update formula
     needs:
       - metadata
@@ -264,7 +256,16 @@ jobs:
           brew trust basefoundry/base
 
       - name: Recheck publication target before metadata changes
-        run: python3 tools/publish_base_bottles.py --check-target --version "${{ needs.metadata.outputs.version }}"
+        run: python3 tools/publish_base_bottles.py --prepare --formula "$FORMULA"
+      - name: Check exact inventory before merging metadata
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import os
+          from tools.publish_base_bottles import inventory
+          inventory(Path("bottles"), "${{ needs.metadata.outputs.version }}",
+                    os.environ["GITHUB_SHA"], formula_name=os.environ["FORMULA"])
+          PYTHON
 
       - name: Merge bottle JSON into formula
         shell: bash
@@ -282,22 +283,20 @@ jobs:
           brew bottle --merge --write --no-commit "${json_files[@]}"
 
           tap_path="$(brew --repo basefoundry/base)"
-          cp "$tap_path/Formula/base.rb" Formula/base.rb
-          cp "$tap_path/Formula/base-bash-libs.rb" Formula/base-bash-libs.rb
+          cp "$tap_path/Formula/$FORMULA.rb" "Formula/$FORMULA.rb"
 
       - name: Commit bottle stanza
         shell: bash
         run: |
-          if git diff --quiet -- Formula/base.rb Formula/base-bash-libs.rb; then
+          if git diff --quiet -- "Formula/$FORMULA.rb"; then
             echo "::error::Expected a generated bottle metadata commit."
             exit 1
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/base.rb Formula/base-bash-libs.rb
-          git commit -m "Add Base ${{ needs.metadata.outputs.version }} Homebrew bottles"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git add "Formula/$FORMULA.rb"
+          git commit -m "Add $FORMULA ${{ needs.metadata.outputs.version }} Homebrew bottles"
 
       - name: Stage attended publication inputs
         env:
@@ -308,8 +307,10 @@ jobs:
           import json, os, subprocess
           from pathlib import Path
           from tools.publish_base_bottles import inventory
-          staged = inventory(Path("bottles"), os.environ["BOTTLE_VERSION"], os.environ["GITHUB_SHA"])
+          staged = inventory(Path("bottles"), os.environ["BOTTLE_VERSION"], os.environ["GITHUB_SHA"],
+                             formula_name=os.environ["FORMULA"])
           manifest = {
+              "formula": os.environ["FORMULA"],
               "version": os.environ["BOTTLE_VERSION"],
               "build_commit": os.environ["GITHUB_SHA"],
               "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -320,6 +321,19 @@ jobs:
           Path("bottle-publication-inputs.json").write_text(json.dumps(manifest, indent=2) + "\n")
           print(json.dumps(manifest, indent=2))
           PYTHON
+
+          python3 - <<'PYTHON'
+          import json, subprocess
+          from pathlib import Path
+          from tools.publish_base_bottles import inventory, validate_stanza
+          m = json.loads(Path("bottle-publication-inputs.json").read_text())
+          name = m["formula"]
+          path = f"Formula/{name}.rb"
+          source = subprocess.check_output(["git", "show", "HEAD^:" + path], text=True)
+          files = inventory(Path("bottles"), m["version"], m["build_commit"], formula_name=name)
+          validate_stanza(source, Path(path).read_text(), name, m["version"], files)
+          PYTHON
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Preserve attended publication inputs
         uses: actions/upload-artifact@v4

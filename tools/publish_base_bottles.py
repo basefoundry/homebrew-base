@@ -12,12 +12,8 @@ from urllib.parse import quote
 from urllib.request import urlopen
 
 REPOSITORY = "basefoundry/homebrew-base"
-FORMULAE = {"base": "1.11.0", "base-bash-libs": "2.2.2"}
+FORMULAE = ("base", "base-bash-libs")
 TAGS = {"arm64_sequoia", "sequoia"}
-VERIFIED_111_BUILDS = {
-    "arm64_sequoia": "3511005961b6b80262d06374a1179364e85a3cd6",
-    "sequoia": "c97644fa3190532d69af8fd033736164b4c98baa",
-}
 
 
 def require(condition, message):
@@ -29,13 +25,49 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def inventory(directory, version, build_commit, *, reuse_verified=False):
-    require(version == FORMULAE["base"], "This release correction is bounded to Base 1.11.0")
-    root_url = f"https://github.com/{REPOSITORY}/releases/download/base-v{version}"
-    files = {path.name: path for path in directory.iterdir() if path.is_file()}
-    require(len(files) == 8, "Require exactly four bottle JSON files and four tarballs")
+def release_tag(name, version):
+    require(name in FORMULAE and re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", version),
+            "Unsupported formula or version")
+    return f"{name}-v{version}"
+
+
+def source_identity(name, text):
+    require(name in FORMULAE, "Unknown formula")
+    urls = re.findall(r'^  url "([^"]+)"$', text, re.M)
+    sums = re.findall(r'^  sha256 "([a-f0-9]{64})"$', text, re.M)
+    require(len(urls) == len(sums) == 1 and not re.search(r"^  (?:revision|version|bottle)\b", text, re.M),
+            "Require one stable source with no revision, version override or old bottle")
+    url = urls[0]
+    match = re.search(r"v(\d+\.\d+\.\d+)\.tar\.gz$", url)
+    require(match, "Missing release version")
+    version = match[1]
+    release_tag(name, version)
+    suffix = (f"archive/refs/tags/v{version}.tar.gz" if name == "base" else
+              f"releases/download/v{version}/{name}-v{version}.tar.gz")
+    require(url == f"https://github.com/basefoundry/{name}/{suffix}", "Unexpected source URL")
+    return version, url, sums[0]
+
+
+def upstream(name, text):
+    version, url, checksum = source_identity(name, text)
+    release = json.loads(subprocess.check_output(
+        ["gh", "api", f"repos/basefoundry/{name}/releases/tags/v{version}"], text=True))
+    require(release["tag_name"] == "v" + version and release.get("immutable") is True
+            and not release["draft"] and not release["prerelease"], "Require immutable upstream release")
+    with urlopen(url, timeout=120) as response:
+        require(digest(response.read()) == checksum, "Upstream source digest mismatch")
+    return version
+
+
+def inventory(directory, version, build_commit, *, formula_name):
+    tag_name = release_tag(formula_name, version)
+    require(re.fullmatch(r"[0-9a-f]{40}", build_commit), "Require full build commit")
+    root_url = f"https://github.com/{REPOSITORY}/releases/download/{tag_name}"
+    files = {path.name: path for path in directory.iterdir()}
+    require(all(p.is_file() and not p.is_symlink() for p in files.values()), "Expected regular files")
+    require(len(files) == 2 * len(TAGS), "Require a JSON and tarball per architecture")
     json_files = [path for path in files.values() if path.name.endswith(".bottle.json")]
-    require(len(json_files) == 4, "Require four bottle JSON files")
+    require(len(json_files) == len(TAGS), "Require a JSON per architecture")
     covered, tarballs = set(), set()
     for path in json_files:
         document = json.loads(path.read_text())
@@ -43,38 +75,49 @@ def inventory(directory, version, build_commit, *, reuse_verified=False):
         full_name, record = next(iter(document.items()))
         formula, bottle = record["formula"], record["bottle"]
         name = formula["name"]
-        require(name in FORMULAE and full_name == f"basefoundry/base/{name}", "Wrong formula identity")
-        require(formula["pkg_version"] == FORMULAE[name], "Wrong formula version")
+        require(name == formula_name and full_name == f"basefoundry/base/{name}", "Wrong formula identity")
+        require(formula["pkg_version"] == version, "Wrong formula version")
         require(bottle["root_url"] == root_url, "Wrong bottle root URL")
         require(len(bottle["tags"]) == 1, "Each platform JSON must name one bottle tag")
         tag, row = next(iter(bottle["tags"].items()))
         require(tag in TAGS and (name, tag) not in covered, "Unexpected or duplicate architecture")
-        expected_build = VERIFIED_111_BUILDS[tag] if reuse_verified else build_commit
-        require(formula["tap_git_revision"] == expected_build, "Wrong bottle build revision")
+        require(formula["tap_git_revision"] == build_commit, "Wrong bottle build revision")
+        require(path.name == f"{name}--{version}.{tag}.bottle.json", "Wrong JSON filename")
+        rebuild = bottle.get("rebuild", 0)
+        require(type(rebuild) is int and rebuild >= 0, "Invalid bottle rebuild")
+        suffix = f".{rebuild}" if rebuild else ""
+        require(row["filename"] == f"{name}-{version}.{tag}.bottle{suffix}.tar.gz", "Wrong bottle filename")
         covered.add((name, tag))
         filename = row["filename"]
         require(Path(filename).name == filename and filename.endswith(".tar.gz"), "Unsafe bottle filename")
         require(filename in files and filename not in tarballs, "Missing or duplicate tarball")
         require(digest(files[filename].read_bytes()) == row["sha256"], "Bottle digest mismatch")
         tarballs.add(filename)
-    require(covered == {(name, tag) for name in FORMULAE for tag in TAGS}, "Incomplete formula/architecture matrix")
+    require(covered == {(formula_name, tag) for tag in TAGS}, "Incomplete formula/architecture matrix")
     require(set(files) == tarballs | {path.name for path in json_files}, "Extra bottle asset")
     return {name: {"path": path, "size": path.stat().st_size, "sha256": digest(path.read_bytes())}
             for name, path in sorted(files.items())}
 
 
-def verify_reused_formula_sources(commit):
-    """Allow only the recorded 1.11 builds with byte-identical source recipes."""
-    require(re.fullmatch(r"[0-9a-f]{40}", commit), "Require full source commit")
-    blobs = {}
-    for name in FORMULAE:
-        path = f"Formula/{name}.rb"
-        expected = subprocess.check_output(["git", "rev-parse", f"{commit}:{path}"], text=True).strip()
-        for build in set(VERIFIED_111_BUILDS.values()):
-            actual = subprocess.check_output(["git", "rev-parse", f"{build}:{path}"], text=True).strip()
-            require(actual == expected, f"Reused bottle formula differs: {build}:{path}")
-        blobs[path] = expected
-    return blobs
+def validate_stanza(source, updated, name, version, expected):
+    tag = release_tag(name, version)
+    block = re.search(r'^  bottle do\n(.*?)^  end\n\n', updated, re.M | re.S)
+    require(block and updated[:block.start()] + updated[block.end():] == source,
+            "Only a new bottle stanza may change")
+    lines = block[1].splitlines()
+    require(lines.pop(0) == f'    root_url "https://github.com/{REPOSITORY}/releases/download/{tag}"',
+            "Wrong stanza URL")
+    suffix = ""
+    if lines and re.fullmatch(r"    rebuild [1-9]\d*", lines[0]):
+        suffix = "." + lines.pop(0).split()[-1]
+    seen = set()
+    for line in lines:
+        match = re.fullmatch(r'    sha256 (?:cellar: :any(?:_skip_relocation)?, )?(\w+): +"([a-f0-9]{64})"', line)
+        require(match and match[1] in TAGS - seen, "Unexpected bottle stanza")
+        seen.add(match[1])
+        filename = f"{name}-{version}.{match[1]}.bottle{suffix}.tar.gz"
+        require(filename in expected and expected[filename]["sha256"] == match[2], "Stanza digest mismatch")
+    require(seen == TAGS, "Incomplete bottle stanza")
 
 
 class GitHub:
@@ -116,14 +159,14 @@ def verify_assets(github, release, expected, *, public, complete):
         require(len(data) == staged["size"] and digest(data) == staged["sha256"], "Remote asset bytes differ")
 
 
-def check_target(github, version):
-    require(version == FORMULAE["base"], "Only the authorized 1.11.0 bottle release is permitted")
-    release = github.api("GET", f"releases/tags/base-v{version}", missing=True)
+def check_target(github, version, name):
+    tag = release_tag(name, version)
+    release = github.api("GET", f"releases/tags/{tag}", missing=True)
     if release is None:
         matches, page = [], 1
         while True:
             releases = github.api("GET", f"releases?per_page=100&page={page}")
-            matches.extend(item for item in releases if item["tag_name"] == f"base-v{version}")
+            matches.extend(item for item in releases if item["tag_name"] == tag)
             if len(releases) < 100:
                 break
             page += 1
@@ -134,18 +177,19 @@ def check_target(github, version):
     return release
 
 
-def preflight(github, version):
-    release = check_target(github, version)
+def preflight(github, version, name):
+    release = check_target(github, version, name)
     require(github.api("GET", "immutable-releases")["enabled"] is True, "Repository immutable releases must be enabled")
     return release
 
 
-def publish(github, version, commit, branch, expected):
-    require(version == FORMULAE["base"], "Only the authorized 1.11.0 bottle release is permitted")
+def publish(github, version, commit, branch, expected, *, formula_name):
+    tag = release_tag(formula_name, version)
     require(re.fullmatch(r"[0-9a-f]{40}", commit), "Require full commit")
-    require(branch != "main" and branch.startswith("ci/100-"), "Require the owning #100 branch")
-    tag = f"base-v{version}"
-    release = preflight(github, version)
+    require(re.fullmatch(r"ci/[1-9]\d*-\d{8}-[a-z0-9-]+", branch), "Require an issue release branch")
+    require(all(filename.startswith((f"{formula_name}--{version}.", f"{formula_name}-{version}."))
+                for filename in expected), "Inventory outside release scope")
+    release = preflight(github, version, formula_name)
     require(github.api("GET", "git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"] == commit,
             "Remote branch changed before publication")
     for staged in expected.values():
@@ -158,7 +202,7 @@ def publish(github, version, commit, branch, expected):
     if ref is None:
         require(release is None, "Existing draft has no verifiable tag")
         annotation = github.api("POST", "git/tags", {"tag": tag,
-            "message": f"Verified Homebrew bottles for Base {version}", "object": commit, "type": "commit",
+            "message": f"Verified Homebrew bottles for {formula_name} {version}", "object": commit, "type": "commit",
             "tagger": {"name": "codeforester", "email": "22363102+codeforester@users.noreply.github.com"}})
         github.api("POST", "git/refs", {"ref": f"refs/tags/{tag}", "sha": annotation["sha"]})
         ref = github.api("GET", f"git/ref/tags/{tag}")
@@ -168,21 +212,24 @@ def publish(github, version, commit, branch, expected):
             annotation["object"]["sha"] == commit, "Annotated tag points at another commit")
     if release is None:
         release = github.api("POST", "releases", {"tag_name": tag, "target_commitish": commit,
-            "name": f"Base Homebrew bottles {version}", "body": f"Verified bottles at tap commit {commit}.",
+            "name": f"{formula_name} Homebrew bottles {version}", "body": f"Verified bottles at tap commit {commit}.",
             "draft": True, "prerelease": False})
     existing = {asset["name"] for asset in release["assets"]}
     for name, staged in expected.items():
         if name not in existing:
             github.upload(tag, staged["path"])
     release = github.api("GET", f"releases/{release['id']}")
-    require(release["draft"], "Draft was published by another actor")
+    require(release["draft"] and release["tag_name"] == tag and not release["prerelease"], "Draft changed")
     verify_assets(github, release, expected, public=False, complete=True)
     require(github.api("GET", "git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"] == commit,
             "Remote branch changed during staging")
+    require(github.api("GET", f"git/ref/tags/{tag}")["object"] == ref["object"], "Tag changed")
+    require(github.api("GET", "immutable-releases")["enabled"] is True, "Immutability changed")
     github.api("PATCH", f"releases/{release['id']}", {"draft": False})
     release = github.api("GET", f"releases/{release['id']}")
     require(not release["draft"] and not release["prerelease"] and release.get("immutable") is True,
             "Public immutable release readback failed")
+    require(release["tag_name"] == tag and github.api("GET", f"git/ref/tags/{tag}")["object"] == ref["object"], "Public tag changed")
     verify_assets(github, release, expected, public=True, complete=True)
     return {"url": release["html_url"], "commit": commit, "tag_object": ref["object"]["sha"],
             "immutable": release.get("immutable"), "assets": {
@@ -191,40 +238,58 @@ def publish(github, version, commit, branch, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--check-target", action="store_true")
+    parser.add_argument("--formula", required=True, choices=FORMULAE)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    for flag in ("prepare", "preflight", "publish"):
+        mode.add_argument("--" + flag, action="store_true")
     parser.add_argument("--directory", type=Path)
-    parser.add_argument("--version", required=True)
     parser.add_argument("--build-commit")
     parser.add_argument("--commit")
     parser.add_argument("--branch")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--reuse-verified-1-11-bottles", action="store_true",
-                        help="Reuse only the two recorded passing 1.11 platform builds with identical recipes")
     args = parser.parse_args()
-    if args.check_target:
-        check_target(GitHub(), args.version)
-        print("Publication target is unpublished/draft; no publication attempted")
+    name = args.formula
+    path = f"Formula/{name}.rb"
+    if args.prepare:
+        version = upstream(name, Path(path).read_text())
+        check_target(GitHub(), version, name)
+        tag = release_tag(name, version)
+        print(f"version={version}\nrelease_tag={tag}\nroot_url=https://github.com/{REPOSITORY}/releases/download/{tag}")
         return
+
+    def git(*arguments):
+        return subprocess.check_output(["git", *arguments], text=True).strip()
+
+    require(all((args.directory, args.build_commit, args.commit, args.branch)), "Missing publication argument")
+    require(all(re.fullmatch("[0-9a-f]{40}", rev) for rev in (args.commit, args.build_commit)), "Require full commits")
+    require(git("rev-parse", "HEAD") == args.commit and git("branch", "--show-current") == args.branch,
+            "Wrong local branch or commit")
+    require(not git("status", "--porcelain"), "Dirty worktree")
+    require(git("show", "-s", "--format=%P", args.commit) == args.build_commit, "Wrong metadata parent")
+    require(git("diff", "--name-only", args.build_commit, args.commit) == path, "Unexpected metadata changes")
+    source = subprocess.check_output(["git", "show", f"{args.build_commit}:{path}"], text=True)
+    version = upstream(name, source)
+    expected = inventory(args.directory, version, args.build_commit, formula_name=name)
+    validate_stanza(source, Path(path).read_text(), name, version, expected)
+    manifest = json.loads((args.directory.parent / "bottle-publication-inputs.json").read_text())
+    require(manifest["formula"] == name and manifest["version"] == version
+            and manifest["branch"] == args.branch and manifest["build_commit"] == args.build_commit
+            and manifest["commit"] == args.commit, "Wrong workflow inputs")
+    require(manifest["assets"] == {
+        key: {"size": row["size"], "sha256": row["sha256"]} for key, row in expected.items()
+    }, "Manifest does not match staged assets")
+    run_id = str(manifest["workflow_run"])
+    require(run_id.isdecimal(), "Invalid workflow run")
+    run = GitHub().api("GET", "actions/runs/" + run_id)
+    require(run["head_sha"] == args.build_commit and run["head_branch"] == args.branch
+            and run["event"] == "workflow_dispatch" and run["conclusion"] == "success"
+            and run["path"] == ".github/workflows/build-bottles.yml", "Wrong or unsuccessful build")
     if args.preflight:
-        preflight(GitHub(), args.version)
-        print("Target is unpublished/draft and repository immutability is enabled")
+        preflight(GitHub(), version, name)
+        print(f"Validated {name} {version} at {args.commit}")
         return
-    require(all((args.directory, args.build_commit, args.commit, args.branch, args.output)), "Missing publication argument")
-    require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == args.commit,
-            "Local HEAD changed")
-    require(subprocess.check_output(["git", "rev-parse", args.commit + "^"], text=True).strip() == args.build_commit,
-            "Bottle metadata commit must directly follow the source revision")
-    changed = set(subprocess.check_output(["git", "diff", "--name-only", args.build_commit, args.commit], text=True).splitlines())
-    require(changed and changed <= {"Formula/base.rb", "Formula/base-bash-libs.rb"}, "Unexpected metadata commit changes")
-    subprocess.run(["git", "diff", "--exit-code", "HEAD"], check=True)
-    source_blobs = verify_reused_formula_sources(args.build_commit) if args.reuse_verified_1_11_bottles else None
-    expected = inventory(args.directory, args.version, args.build_commit,
-                         reuse_verified=args.reuse_verified_1_11_bottles)
-    result = publish(GitHub(), args.version, args.commit, args.branch, expected)
-    if source_blobs is not None:
-        result["bottle_build_commits"] = VERIFIED_111_BUILDS
-        result["source_formula_blobs"] = source_blobs
+    require(args.output and not args.output.exists(), "Select a new output path")
+    result = publish(GitHub(), version, args.commit, args.branch, expected, formula_name=name)
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
 
