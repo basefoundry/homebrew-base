@@ -44,7 +44,7 @@ brew test basefoundry/base/base-bash-libs
 brew audit --new --formula basefoundry/base/base
 ```
 
-The stable formula installs Base v1.11.0 from its versioned release archive and
+The stable formula installs Base v1.12.0 from its versioned release archive and
 uses Base's Apache-2.0 license boundary. The formula's `head` stanza remains
 available for local development against Base's `main` branch. Supported macOS
 bottles are published through the workflow below; verify the generated bottle
