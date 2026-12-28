@@ -1,16 +1,15 @@
 class BaseBashLibs < Formula
   desc "Reusable Bash libraries extracted from Base"
   homepage "https://github.com/basefoundry/base-bash-libs"
-  url "https://github.com/basefoundry/base-bash-libs/releases/download/v2.2.2/base-bash-libs-v2.2.2.tar.gz"
-  sha256 "cc2f3edab61435dfe0dbc8767613d979ae9ac0c450f90a9d9814c961c652861e"
+  url "https://github.com/basefoundry/base-bash-libs/releases/download/v2.3.0/base-bash-libs-v2.3.0.tar.gz"
+  sha256 "4f9163bd57e0f6b31856f1dd329376fe756b16d23c6ad6266d3bf8876b5d89ca"
   license "Apache-2.0"
   head "https://github.com/basefoundry/base-bash-libs.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/basefoundry/homebrew-base/releases/download/base-v1.11.0"
-    rebuild 1
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "4c00059de9c4018f20afda16e29d4cc445e329a0b39cc61b4f8710718bcdce19"
-    sha256 cellar: :any_skip_relocation, sequoia:       "0f3849e11eb80b9faeff1cc66731bb347e3f5106a1338f5d6af9fee8c0ec214b"
+    root_url "https://github.com/basefoundry/homebrew-base/releases/download/base-bash-libs-v2.3.0"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "9748f89b7d13fce91f8bf38a0d189a0ac39edc202eadbd7328f7b9a53acd351e"
+    sha256 cellar: :any_skip_relocation, sequoia:       "c02495bb9180741e55f0fbd30ecfde3fa7751a05be3906df4780b7e3a4b6ecf6"
   end
 
   depends_on "bash"
@@ -50,7 +49,7 @@ class BaseBashLibs < Formula
     EOS
 
     bash = formula_opt_bin("bash")/"bash"
-    assert_equal "2.2.2\nfunction\nfunction\nfunction\nfunction\n", shell_output("#{bash} #{testpath}/smoke.sh")
+    assert_equal "2.3.0\nfunction\nfunction\nfunction\nfunction\n", shell_output("#{bash} #{testpath}/smoke.sh")
 
     (testpath/"launcher.sh").write <<~EOS
       #!/usr/bin/env base-bash
@@ -65,6 +64,6 @@ class BaseBashLibs < Formula
     EOS
     chmod 0755, testpath/"launcher.sh"
 
-    assert_equal "2.2.2\n1\nlauncher\n1\n", shell_output("PATH=#{bin}:$PATH #{testpath}/launcher.sh arg")
+    assert_equal "2.3.0\n1\nlauncher\n1\n", shell_output("PATH=#{bin}:$PATH #{testpath}/launcher.sh arg")
   end
 end
