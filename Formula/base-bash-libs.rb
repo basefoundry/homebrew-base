@@ -6,6 +6,12 @@ class BaseBashLibs < Formula
   license "Apache-2.0"
   head "https://github.com/basefoundry/base-bash-libs.git", branch: "main"
 
+  bottle do
+    root_url "https://github.com/basefoundry/homebrew-base/releases/download/base-bash-libs-v2.3.0"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "9748f89b7d13fce91f8bf38a0d189a0ac39edc202eadbd7328f7b9a53acd351e"
+    sha256 cellar: :any_skip_relocation, sequoia:       "c02495bb9180741e55f0fbd30ecfde3fa7751a05be3906df4780b7e3a4b6ecf6"
+  end
+
   depends_on "bash"
 
   def install
